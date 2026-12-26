@@ -65,6 +65,10 @@ input{font-family:inherit}
 .pod div{width:13vw;border-radius:1.2vw 1.2vw 0 0;text-align:center;padding:1vw .4vw;font-size:2vw;font-weight:800;color:#111;overflow:hidden;overflow-wrap:anywhere;line-height:1.25}
 .pod small{display:block;font-size:1.5vw;font-weight:400}
 .final .lb{width:100%}.final .row{grid-template-columns:3vw 14vw 1fr 8vw}
+#kick{position:fixed;inset:0;background:rgba(5,8,20,.94);z-index:8;display:flex;flex-direction:column;gap:1vw;padding:2vw 3vw}
+#kick .list{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.7vw;align-content:start}
+#kick .list button{background:#222c55;border-radius:.9vw;padding:.7vw 1vw;font-size:1.5vw;display:flex;justify-content:space-between;gap:.6vw}
+#kick .list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -75,7 +79,7 @@ input{font-family:inherit}
 <script>
 'use strict';
 /* ================= CONFIG (แก้คำถาม เวลา คะแนน ได้ที่นี่) ================= */
-const VERSION='v1';
+const VERSION='v2';
 const SB_URL='https://albvytarofqtxbtdjhlx.supabase.co';
 const SB_KEY='sb_publishable_c4iHi3ZRxbscY2YFJUUWAw_Je59_knw';
 const ROUNDS=8, GUESS_MS=30000, BET_MS=35000, REVEAL_MS=12000, SCORES_MS=9000;
@@ -348,7 +352,7 @@ function frame(inner){
   <div class="main">${inner}</div>
   <div class="ctl"><span style="margin-right:auto">${VERSION}</span>
   ${s==='guess'||s==='bet'?'<button onclick="this.blur();changeQuestion()">🔄 เปลี่ยนคำถาม</button>':''}${s==='reveal'||s==='scores'?`<button onclick="this.blur();paused=!paused;renderHost()">${paused?'▶ เล่นต่อ':'⏸ หยุดดู'}</button>`:''}
-  <button onclick="this.blur();replay()">🔁 เล่นอีกรอบ (ผู้เล่นเดิม)</button><button onclick="this.blur();freshRoom()">🆕 ห้องใหม่</button><button onclick="this.blur();next()">ถัดไป ▶</button></div></div>`;
+  <button onclick="this.blur();openKick()">👥 เอาคนออก</button><button onclick="this.blur();replay()">🔁 เล่นอีกรอบ (ผู้เล่นเดิม)</button><button onclick="this.blur();freshRoom()">🆕 ห้องใหม่</button><button onclick="this.blur();next()">ถัดไป ▶</button></div></div>`;
 }
 const doneText=()=>S.step==='bet'?`วางชิปครบแล้ว ${DONE} / ${players.length} คน`:`ส่งแล้ว ${DONE} / ${players.length} คน`;
 function cardGrid(rev){
@@ -409,19 +413,51 @@ function updateHost(){
   document.querySelectorAll('.pn').forEach(e=>e.textContent=players.length);
   const b=$('#board');if(b){const h=board();if(h!==shown){b.innerHTML=h;shown=h}}
   const c=$('#cnt');if(c)c.textContent=doneText();
+  drawKick();
+}
+/* ---------- เอาคนออกจากห้อง ---------- */
+let kickShown='';
+function openKick(){
+  if($('#kick'))return;
+  const d=document.createElement('div');d.id='kick';
+  d.innerHTML='<h1 style="font-size:2.8vw;margin:0;text-align:center">แตะชื่อที่ต้องการเอาออกจากห้อง</h1><div class="list"></div><div class="set"><button class="mini" onclick="this.blur();closeKick()">✔ เสร็จแล้ว</button></div>';
+  document.body.appendChild(d);kickShown=null;drawKick();
+}
+function closeKick(){$('#kick')?.remove()}
+function drawKick(){
+  const list=$('#kick .list');if(!list)return;
+  const h=players.map(p=>{const t=p.team!=null&&p.team<nTeams()?p.team:null;
+    return `<button onclick="this.blur();kickPlayer('${p.id}')"><span style="${t===null?'':'color:'+TCOL[t]}">${esc(p.name)}</span><b class="err">✕</b></button>`}).join('')||'<div class="sub">ยังไม่มีผู้เล่น</div>';
+  if(h!==kickShown){list.innerHTML=h;kickShown=h}
+}
+async function kickPlayer(id){
+  const p=players.find(x=>x.id===id);if(!p)return;
+  if(!confirm(`เอา “${p.name}” ออกจากห้อง? คะแนนของคนนี้จะหายไปด้วย`))return;
+  while(busy)await new Promise(r=>setTimeout(r,100));
+  await locked(async()=>{
+    /* คำตอบและคะแนนถูกลบตามไปด้วย (on delete cascade) */
+    const {error}=await sb.from('bet_players').delete().eq('id',id);
+    if(error)return toast('เอาออกไม่สำเร็จ ลองอีกครั้ง');
+    players=players.filter(x=>x.id!==id);
+    if(S.step==='scores'||S.step==='final'){
+      const tr=teamRanking();
+      await push({teamRank:Object.fromEntries(tr.map(t=>[t.i,1+tr.filter(x=>x.avg>t.avg).length])),rank:ranks(),n:players.length});
+    }
+    renderHost();drawKick();
+  });
 }
 function teamRows(){
   const R=teamRanking(),mx=Math.max(1,...R.map(t=>t.avg));
   return R.map(t=>`<div class="row"><span>${1+R.filter(x=>x.avg>t.avg).length}</span><span style="color:${TCOL[t.i]};font-weight:800">${esc(t.name)}</span><span class="t"><i style="width:${100*t.avg/mx}%;background:${TCOL[t.i]}"></i></span><span class="v">${fmt(t.avg)}</span></div>`).join('');
 }
 function scoresView(el){
-  const R=ranking().slice(0,8),mx=Math.max(1,...R.map(p=>p.total)),rk=S.rank||{};
+  const R=ranking().slice(0,8),mx=Math.max(1,...R.map(p=>p.total)),rk=ranks();
   const gain=id=>{const l=(S.last||{})[id],g=l?l.guess+l.bet:0;return g?` <span class="gain">+${fmt(g)}</span>`:''};
   el.innerHTML=frame(`<h1 style="font-size:3vw">คะแนนทีม (เฉลี่ยต่อคน)</h1><div class="lb">${teamRows()}</div><h1 style="font-size:2.4vw">เซียน 8 อันดับแรก</h1>
    <div class="lb" style="gap:.2vw">${R.map(p=>`<div class="row" style="font-size:1.6vw"><span>${rk[p.id]||''}</span><span>${esc(p.name)}</span><span class="t"><i style="width:${100*p.total/mx}%;background:var(--gold)"></i></span><span class="v">${fmt(p.total)}${gain(p.id)}</span></div>`).join('')}</div>`);
 }
 function finalView(el){
-  const R=ranking(),H=['17vw','22vw','14vw'],C=['#cbd5e1','#ffc83d','#d9975b'],M=['🥈','🥇','🥉'],rk=S.rank||{};
+  const R=ranking(),H=['17vw','22vw','14vw'],C=['#cbd5e1','#ffc83d','#d9975b'],M=['🥈','🥇','🥉'],rk=ranks();
   const medal={1:'🥇',2:'🥈',3:'🥉'};
   const pod=[R[1],R[0],R[2]].map((p,i)=>p?`<div style="height:${H[i]};background:${C[i]}">${medal[rk[p.id]]||M[i]}<br>${esc(p.name)}<small>${fmt(p.total)} แต้ม</small></div>`:'').join('');
   const T=teamRanking(),tops=T.filter(t=>t.avg===T[0].avg);
@@ -429,7 +465,7 @@ function finalView(el){
 }
 
 /* ================= มือถือ ================= */
-let me=null,curKey='',t0=0,loop=null,memo={},draft={},saving=Promise.resolve();
+let me=null,chan=null,pollId=null,curKey='',t0=0,loop=null,memo={},draft={},saving=Promise.resolve();
 async function playerStart(){
   const want=new URLSearchParams(location.search).get('r');
   const saved=ls('bet_me');
@@ -470,26 +506,37 @@ async function enter(){
   ch.on('postgres_changes',{event:'*',schema:'public',table:'bet_rooms',filter:'code=eq.'+room},p=>apply(p.new.state));
   ch.on('postgres_changes',{event:'UPDATE',schema:'public',table:'bet_players',filter:'id=eq.'+me.id},p=>setMe(p.new));
   ch.subscribe();
-  await poll();setInterval(poll,2000);
-  wake();document.addEventListener('visibilitychange',()=>{if(!document.hidden){wake();poll()}});
+  chan=ch;
+  await poll();if(me)pollId=setInterval(poll,2000);
+  wake();document.onvisibilitychange=()=>{if(!document.hidden&&me){wake();poll()}};
+}
+/* ชื่อถูกลบจากห้อง: ลืมตัวตนเดิมแล้วกลับไปหน้าเข้าเล่น */
+function removed(){
+  const code=room;
+  clearInterval(pollId);clearInterval(loop);if(chan)sb.removeChannel(chan);
+  ls('bet_me',null);me=null;S=null;chan=null;curKey='';lastSeq=0;memo={};draft={};
+  joinView('พิธีกรเอาชื่อคุณออกจากห้องแล้ว ถ้าจะเล่นต่อ กดเข้าเล่นอีกครั้ง',code);
 }
 async function wake(){try{await navigator.wakeLock?.request('screen')}catch(e){}}
 async function poll(){
+  const who=me&&me.id;if(!who)return;
   const [a,b]=await Promise.all([sb.from('bet_rooms').select('state').eq('code',room).maybeSingle(),sb.from('bet_players').select('*').eq('id',me.id).maybeSingle()]);
+  if(!me||me.id!==who)return;
+  if(!b.error&&!b.data)return removed();
   if(b.data)me=b.data;
   if(a.data)apply(a.data.state);
 }
-function setMe(p){me=p;if(S)render()}
+function setMe(p){if(!me||me.id!==p.id)return;me=p;if(S)render()}
 let lastSeq=0;
 function apply(st){
-  if(!st||st.seq<lastSeq)return;
+  if(!me||!st||st.seq<lastSeq)return;
   lastSeq=st.seq;S=st;
   if(S.phase==='lobby'){memo={};draft={}}
   render();
 }
 function render(){
   const s=S.step;
-  const key=[s,S.r,S.did,me.team,(S.teams||[]).join()].join('|');
+  const key=[s,S.r,S.did,me.team,(S.teams||[]).join(),s==='scores'||s==='final'?S.n:''].join('|');
   if(key===curKey)return;
   const stepKey=[s,S.r,S.did].join('|');
   if(!curKey.startsWith(stepKey+'|'))t0=Date.now();
